@@ -13,6 +13,8 @@ MODEL_PATH = ARTIFACT_DIR / "xgb_model.json"
 MODEL_META_PATH = ARTIFACT_DIR / "model_meta.json"
 METRICS_PATH = ARTIFACT_DIR / "metrics.json"
 RINGS_PATH = ARTIFACT_DIR / "rings.json"
+NOTE_MODEL_PATH = ARTIFACT_DIR / "note_model.joblib"
+TEST_PREDICTIONS_PATH = ARTIFACT_DIR / "test_predictions.csv.gz"
 
 
 @dataclass(frozen=True)

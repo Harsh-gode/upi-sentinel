@@ -1,7 +1,11 @@
 dashboard
+notebooks
+reports
+docs
+deploy
+tests
 .git
 .github
-docs
 __pycache__
 *.pyc
 .pytest_cache

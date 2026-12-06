@@ -1,0 +1,43 @@
+name: Deploy to Azure
+
+# Continuous deployment to Azure Container Apps.
+# One-time setup is in docs/deploy-azure.md (first deploy with deploy/azure/deploy.sh, then add
+# the AZURE_CREDENTIALS secret and the repository variables below).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    # runs on manual trigger, or on push once AZURE_AUTO_DEPLOY=true is set as a repository variable
+    if: github.event_name == 'workflow_dispatch' || vars.AZURE_AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    env:
+      RG: ${{ vars.AZURE_RG || 'upi-sentinel-rg' }}
+      ACR: ${{ vars.AZURE_ACR }}
+      API_APP: ${{ vars.AZURE_API_APP || 'upi-sentinel-api' }}
+      WEB_APP: ${{ vars.AZURE_WEB_APP || 'upi-sentinel-web' }}
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - name: Build and push API image (in Azure Container Registry)
+        run: az acr build -r "$ACR" -t "upi-sentinel-api:$TAG" . -o none
+      - name: Roll out API
+        run: |
+          az extension add --name containerapp --upgrade -y -o none
+          az containerapp update -g "$RG" -n "$API_APP" --image "$(az acr show -n "$ACR" --query loginServer -o tsv)/upi-sentinel-api:$TAG" -o none
+      - name: Build and push dashboard image
+        run: |
+          API_FQDN=$(az containerapp show -g "$RG" -n "$API_APP" --query properties.configuration.ingress.fqdn -o tsv)
+          az acr build -r "$ACR" -t "upi-sentinel-web:$TAG" --build-arg "NEXT_PUBLIC_API_URL=https://$API_FQDN" dashboard -o none
+      - name: Roll out dashboard
+        run: az containerapp update -g "$RG" -n "$WEB_APP" --image "$(az acr show -n "$ACR" --query loginServer -o tsv)/upi-sentinel-web:$TAG" -o none
+      - name: Smoke test
+        run: |
+          API_FQDN=$(az containerapp show -g "$RG" -n "$API_APP" --query properties.configuration.ingress.fqdn -o tsv)
+          for i in $(seq 1 40); do curl -sf "https://$API_FQDN/health" && exit 0; sleep 15; done
+          echo "API did not become healthy" && exit 1

@@ -29,8 +29,19 @@ from sklearn.metrics import (
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .config import ARTIFACT_DIR, METRICS_PATH, MODEL_META_PATH, MODEL_PATH, TRAIN_DAYS, TRANSACTIONS_CSV
-from .features import FEATURE_LABELS, FEATURE_NAMES, build_feature_matrix, describe
+from .config import (
+    ARTIFACT_DIR,
+    METRICS_PATH,
+    MODEL_META_PATH,
+    MODEL_PATH,
+    NOTE_MODEL_PATH,
+    TEST_PREDICTIONS_PATH,
+    TRAIN_DAYS,
+)
+from .data import load_transactions
+from .features import FEATURE_LABELS, FEATURE_NAMES, FeatureStore, build_feature_matrix, describe
+from .nlp import NoteClassifier
+from .nlp import evaluate as evaluate_notes
 
 XGB_PARAMS = dict(
     n_estimators=400, max_depth=5, learning_rate=0.05, subsample=0.9,
@@ -81,10 +92,22 @@ def evaluate(y, p, review_thr, block_thr, fraud_type=None, amounts=None) -> dict
 
 
 def train(df: pd.DataFrame | None = None, verbose: bool = True) -> dict:
-    df = df if df is not None else pd.read_csv(TRANSACTIONS_CSV, parse_dates=["timestamp"])
-    X, _ = build_feature_matrix(df)
+    df = df if df is not None else load_transactions()
+    if "note" not in df:
+        df = df.assign(note="")
     y = df["is_fraud"].to_numpy()
     fit, val, test = time_split(df)
+
+    # --- NLP note model: trained on the fit window only, then used as a feature.
+    # It learns from customer-initiated payments (genuine vs reported scams/takeovers);
+    # mule-to-mule transfers are the graph and velocity features' job.
+    customer = df["fraud_type"].isin(["none", "collect_scam", "account_takeover"]) & (df["note"].str.strip() != "")
+    note_model = NoteClassifier().fit(df.loc[fit & customer, "note"], y[(fit & customer).to_numpy()])
+    nlp_metrics = evaluate_notes(note_model, df.loc[test & customer, "note"].to_numpy(),
+                                 y[(test & customer).to_numpy()])
+    nlp_metrics["top_scam_terms"] = note_model.top_terms(12)
+
+    X, _ = build_feature_matrix(df, FeatureStore(note_model=note_model))
 
     # --- baseline
     baseline = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, class_weight="balanced"))
@@ -118,6 +141,7 @@ def train(df: pd.DataFrame | None = None, verbose: bool = True) -> dict:
         "baseline_logreg": evaluate(y[test], p_base_test, b_review, b_block, ft_test, amt_test),
         "xgboost": evaluate(y[test], p_test, review_thr, block_thr, ft_test, amt_test),
         "train_seconds": round(train_secs, 2),
+        "nlp_note_model": nlp_metrics,
     }
 
     importances = dict(zip(FEATURE_NAMES, model.feature_importances_.round(4).tolist(), strict=True))
@@ -125,6 +149,10 @@ def train(df: pd.DataFrame | None = None, verbose: bool = True) -> dict:
 
     ARTIFACT_DIR.mkdir(exist_ok=True)
     model.save_model(MODEL_PATH)
+    note_model.save(NOTE_MODEL_PATH)
+    df.loc[test, ["txn_id", "timestamp", "amount", "channel", "fraud_type", "is_fraud"]].assign(
+        p_xgb=p_test.round(6), p_logreg=p_base_test.round(6)
+    ).to_csv(TEST_PREDICTIONS_PATH, index=False)
     MODEL_META_PATH.write_text(json.dumps({
         "features": FEATURE_NAMES, "review_threshold": review_thr, "block_threshold": block_thr,
     }, indent=2))
@@ -137,8 +165,9 @@ def train(df: pd.DataFrame | None = None, verbose: bool = True) -> dict:
 class FraudModel:
     """Loads the trained model and scores / explains single transactions."""
 
-    def __init__(self, model_path=MODEL_PATH, meta_path=MODEL_META_PATH):
+    def __init__(self, model_path=MODEL_PATH, meta_path=MODEL_META_PATH, note_model_path=NOTE_MODEL_PATH):
         meta = json.loads(meta_path.read_text())
+        self.note_model = NoteClassifier.load(note_model_path)
         self.features = meta["features"]
         self.review_threshold = meta["review_threshold"]
         self.block_threshold = meta["block_threshold"]
@@ -159,16 +188,21 @@ class FraudModel:
             return "REVIEW"
         return "ALLOW"
 
-    def explain(self, feats: dict, top_k: int = 3) -> list[dict]:
+    def explain(self, feats: dict, top_k: int = 3, note: str = "") -> list[dict]:
         """Top features pushing this transaction towards fraud (SHAP contributions)."""
         contribs = self.booster.predict(self._dmatrix(feats), pred_contribs=True)[0][:-1]
         order = np.argsort(-contribs)[:top_k]
-        return [
-            {"feature": self.features[i], "reason": FEATURE_LABELS[self.features[i]],
-             "detail": describe(self.features[i], float(feats[self.features[i]])),
-             "value": round(float(feats[self.features[i]]), 3), "impact": round(float(contribs[i]), 3)}
-            for i in order if contribs[i] > 0
-        ]
+        out = []
+        for i in order:
+            if contribs[i] <= 0:
+                continue
+            name, value = self.features[i], float(feats[self.features[i]])
+            detail = describe(name, value)
+            if name == "note_risk" and note:
+                detail = f'"{note}" ({value:.0%} scam-like)'
+            out.append({"feature": name, "reason": FEATURE_LABELS[name], "detail": detail,
+                        "value": round(value, 3), "impact": round(float(contribs[i]), 3)})
+        return out
 
 
 if __name__ == "__main__":

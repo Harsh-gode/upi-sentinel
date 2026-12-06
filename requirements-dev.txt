@@ -1,0 +1,8 @@
+-r requirements.txt
+pytest>=8.0
+ruff>=0.6
+# EDA notebook
+jupyter>=1.0
+nbconvert>=7.0
+matplotlib>=3.8
+seaborn>=0.13

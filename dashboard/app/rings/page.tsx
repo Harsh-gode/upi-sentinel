@@ -3,6 +3,7 @@
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import PageHeader from "@/components/PageHeader";
+import CaseReport from "@/components/CaseReport";
 import RingGraph from "@/components/RingGraph";
 import { AccountLink, Role } from "@/components/ui";
 import { fmtINR, fmtTime, RingDetail, RingSummary } from "@/lib/api";
@@ -69,7 +70,8 @@ function RingsView() {
                     Money loops found: {shown.cycles.slice(0, 3).map((c) => [...c, c[0]].join(" → ")).join(" · ")}
                   </p>
                 )}
-                <table>
+                <CaseReport subjectType="ring" subjectId={shown.ring_id} />
+                <table style={{ marginTop: 18 }}>
                   <thead><tr><th>Account</th><th>Role</th><th className="num">Received</th></tr></thead>
                   <tbody>
                     {shown.graph.nodes.filter((n) => n.role !== "victim").sort((a, b) => b.received - a.received).map((n) => (

@@ -165,14 +165,15 @@ def evaluate_rings(result: dict, accounts: pd.DataFrame) -> dict:
 def main():
     import xgboost as xgb
 
-    from .config import ACCOUNTS_CSV, METRICS_PATH, RINGS_PATH, TRANSACTIONS_CSV
-    from .features import build_feature_matrix
+    from .config import ACCOUNTS_CSV, METRICS_PATH, RINGS_PATH
+    from .data import load_transactions
+    from .features import FeatureStore, build_feature_matrix
     from .model import FraudModel, time_split
 
-    df = pd.read_csv(TRANSACTIONS_CSV, parse_dates=["timestamp"])
+    df = load_transactions()
     accounts = pd.read_csv(ACCOUNTS_CSV)
     model = FraudModel()
-    X, _ = build_feature_matrix(df)
+    X, _ = build_feature_matrix(df, FeatureStore(note_model=model.note_model))
     _, _, test = time_split(df)
     scores = model.booster.predict(xgb.DMatrix(X[test][model.features].to_numpy(dtype="float32"),
                                                feature_names=model.features))

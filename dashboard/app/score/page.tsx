@@ -3,7 +3,7 @@
 import { useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import { Badge, ReasonBars } from "@/components/ui";
-import { fmtINR, fmtPct, postJSON, ScoreResult, Stats } from "@/lib/api";
+import { Account, fmtINR, fmtPct, getJSON, postJSON, ScoreResult, Stats } from "@/lib/api";
 import { usePoll } from "@/lib/usePoll";
 
 interface Form {
@@ -16,6 +16,7 @@ interface Form {
   city: string;
   timestamp: string;
   burst: string;
+  note: string;
 }
 
 interface Sent extends ScoreResult {
@@ -27,17 +28,17 @@ const PRESETS: { label: string; hint: string; form: Omit<Form, "timestamp"> }[] 
   {
     label: "Normal grocery payment",
     hint: "Small QR payment to a merchant",
-    form: { payer_id: "U07001", payee_id: "M0010", payee_type: "merchant", amount: "320", channel: "qr", device_id: "D900001", city: "Pune", burst: "1" },
+    form: { payer_id: "U07001", payee_id: "M0010", payee_type: "merchant", amount: "320", channel: "qr", device_id: "D900001", city: "Pune", burst: "1", note: "" },
   },
   {
     label: "Account takeover burst",
     hint: "Unknown phone drains the account: 4 transfers to different strangers, 3 minutes apart",
-    form: { payer_id: "U00150", payee_id: "X0201", payee_type: "user", amount: "18000", channel: "intent", device_id: "D_ATTACKER_9", city: "Kolkata", burst: "4" },
+    form: { payer_id: "U00150", payee_id: "X0201", payee_type: "user", amount: "18000", channel: "intent", device_id: "D_ATTACKER_9", city: "Kolkata", burst: "4", note: "" },
   },
   {
     label: "Collect-request scam",
     hint: "Victim approves a collect request from a new account, then 'retries'",
-    form: { payer_id: "U00160", payee_id: "X0402", payee_type: "user", amount: "8999", channel: "collect", device_id: "D_SCAM_7", city: "Delhi", burst: "2" },
+    form: { payer_id: "U00160", payee_id: "X0402", payee_type: "user", amount: "8999", channel: "collect", device_id: "", city: "Delhi", burst: "2", note: "kyc update charges urgent" },
   },
 ];
 
@@ -57,6 +58,20 @@ export default function ScorePage() {
   const [picked, setPicked] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  /** Victim pays from their own phone and city: look those up for presets that leave device blank. */
+  const pickPreset = async (preset: Omit<Form, "timestamp">) => {
+    setResults([]);
+    setForm((f) => ({ ...preset, timestamp: f.timestamp }));
+    if (!preset.device_id) {
+      try {
+        const acc = await getJSON<Account>(`/accounts/${preset.payer_id}`);
+        setForm((f) => ({ ...f, device_id: acc.device_ids?.[0] ?? "D000001", city: acc.cities?.[0] ?? f.city }));
+      } catch {
+        setForm((f) => ({ ...f, device_id: "D000001" }));
+      }
+    }
+  };
 
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -105,7 +120,7 @@ export default function ScorePage() {
           <div className="presets">
             {PRESETS.map((p) => (
               <button key={p.label} type="button" className="btn" title={p.hint}
-                onClick={() => { setForm((f) => ({ ...p.form, timestamp: f.timestamp })); setResults([]); }}>
+                onClick={() => pickPreset(p.form)}>
                 {p.label}
               </button>
             ))}
@@ -141,6 +156,10 @@ export default function ScorePage() {
                 <option value="3">3 payments, 3 min apart</option>
                 <option value="4">4 payments, 3 min apart</option>
               </select>
+            </div>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label htmlFor="note">Payment note <span className="faint">(read by the NLP scam-wording model)</span></label>
+              <input id="note" value={form.note} onChange={set("note")} maxLength={200} placeholder="e.g. dinner split, or: refund processing fee" />
             </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}>
               <label htmlFor="ts">Time <span className="faint">(blank = just after the latest live payment)</span></label>

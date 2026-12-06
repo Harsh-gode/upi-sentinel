@@ -14,10 +14,11 @@ import httpx
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from sentinel.config import TRAIN_DAYS, TRANSACTIONS_CSV  # noqa: E402
+from sentinel.config import TRAIN_DAYS  # noqa: E402
+from sentinel.data import load_transactions  # noqa: E402
 
 FIELDS = ["txn_id", "timestamp", "payer_id", "payee_id", "payee_type", "amount",
-          "channel", "device_id", "city", "merchant_category"]
+          "channel", "device_id", "city", "merchant_category", "note"]
 
 
 def main():
@@ -26,7 +27,7 @@ def main():
     ap.add_argument("--limit", type=int, default=20000)
     args = ap.parse_args()
 
-    df = pd.read_csv(TRANSACTIONS_CSV, parse_dates=["timestamp"]).fillna({"merchant_category": ""})
+    df = load_transactions()
     cutoff = df["timestamp"].min().normalize() + pd.Timedelta(days=TRAIN_DAYS)
     live = df[df["timestamp"] >= cutoff].head(args.limit)
 

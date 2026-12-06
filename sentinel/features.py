@@ -30,6 +30,7 @@ FEATURE_NAMES = [
     "payee_log_age_h", "payee_in_distinct_payers_24h", "payee_in_cnt_1h",
     "payee_in_log_amt_24h", "payee_out_in_ratio_24h",
     "payer_in_log_amt_6h", "payer_passthrough_ratio", "closest_recent_in_gap",
+    "has_note", "note_risk",
 ]
 
 # Plain-English descriptions used when explaining a decision to an analyst
@@ -61,6 +62,8 @@ FEATURE_LABELS = {
     "payer_in_log_amt_6h": "payer received money recently",
     "payer_passthrough_ratio": "payer forwarding money it just received",
     "closest_recent_in_gap": "amount matches money just received",
+    "has_note": "payment note present",
+    "note_risk": "scam-like payment note",
 }
 
 
@@ -84,9 +87,11 @@ def _prune(events: deque, now: float, window: float):
 
 
 class FeatureStore:
-    def __init__(self):
+    def __init__(self, note_model=None):
+        """note_model: callable note -> scam probability (see nlp.NoteClassifier)."""
         self.accounts: dict[str, AccountState] = {}
         self.device_accounts: dict[str, set] = {}
+        self.note_model = note_model
 
     def _get(self, aid: str, ts: float) -> AccountState:
         st = self.accounts.get(aid)
@@ -126,6 +131,7 @@ class FeatureStore:
         p_in_amt_24h = sum(a for _, a, _ in p_in)
         p_out_amt_24h = sum(a for _, a in payee.out_events)
 
+        note = str(txn.get("note") or "").strip()
         device = txn["device_id"]
         dev_accounts = self.device_accounts.get(device, set())
         n_dev_acc = len(dev_accounts | {txn["payer_id"]})
@@ -158,6 +164,8 @@ class FeatureStore:
             "payer_in_log_amt_6h": math.log1p(in_amt_6h),
             "payer_passthrough_ratio": float(min(amount / in_amt_6h, 3.0)) if in_amt_6h else 0.0,
             "closest_recent_in_gap": float(min(closest_gap, 1.0)),
+            "has_note": float(bool(note)),
+            "note_risk": float(self.note_model(note)) if (note and self.note_model) else 0.0,
         }
 
     # ---------------------------------------------------------------- update
@@ -235,4 +243,6 @@ def describe(name: str, v: float) -> str:
         return f"{v:.0%} of money received in last 6 h"
     if name == "closest_recent_in_gap":
         return f"within {v:.0%} of a recent incoming amount"
+    if name == "note_risk":
+        return f"{v:.0%} scam-likeness"
     return yes_no

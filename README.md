@@ -1,209 +1,213 @@
-# UPI Sentinel: Real-Time UPI Fraud Detection with Graph Intelligence
+# UPI Sentinel: Real-Time UPI Fraud Detection with Graph Intelligence and an AI Investigator Copilot
 
-UPI Sentinel scores every UPI payment in about a millisecond, decides whether to **ALLOW**, **REVIEW** or **BLOCK** it, explains *why*, and finds the **fraud rings** behind the individual payments: the mule accounts, cash-out points and money loops used by organised fraud. A Next.js investigator dashboard shows it all live.
+UPI Sentinel scores every UPI payment in about a millisecond, decides whether to **ALLOW**, **REVIEW** or **BLOCK** it and explains *why*. It also finds the **fraud rings** behind individual payments (mule accounts, cash-out points, money loops), stores everything in **PostgreSQL**, and gives investigators an **AI copilot** (LangGraph + RAG + MCP) that writes grounded case reports and answers questions about live data.
 
 ![Overview dashboard](docs/screenshots/overview.png)
 
-Most fraud projects train a classifier on a static CSV. This one is built the way a production system works:
+## Skills map
 
-- **Streaming-first feature store.** Features are computed one transaction at a time from past behaviour only. The same code serves training and live scoring, so there is no training/serving skew.
-- **Time-based evaluation.** The model trains on the first 3 weeks and is tested on the final 9 days it has never seen. No random split, no future leakage.
-- **Two-tier decisions.** Separate thresholds for analyst review and automatic blocking, each tuned on a validation window.
-- **Explainable decisions.** Every flagged payment carries its top reasons, from SHAP contributions.
-- **Network view.** A transaction graph exposes mule networks and money-cycling loops that a per-transaction model cannot see.
-- **Investigator dashboard.** Live alerts with reasons, an interactive fraud-ring graph, account profiles, and a page for testing attack scenarios.
+| Area | What's in the project | Where |
+|---|---|---|
+| **Python, Pandas, NumPy** | simulator, online feature store, pipelines | `sentinel/` |
+| **EDA** | executed notebook: imbalance, amounts, time, devices, mules, note text | `notebooks/01_eda.ipynb` |
+| **ML: classification, model evaluation** | XGBoost vs logistic-regression baseline, time-based split, PR-AUC, tuned thresholds, SHAP | `sentinel/model.py` |
+| **Regression** | Ridge forecast of hourly workload vs naive baselines | `sentinel/forecast.py` |
+| **NLP** | scam-wording classifier for payment notes (TF-IDF words + char n-grams + LR) | `sentinel/nlp.py` |
+| **Graph analytics** | NetworkX ring detection: roles, shared phones, money loops | `sentinel/graph.py` |
+| **FastAPI, REST APIs** | scoring, alerts, rings, accounts, analytics, copilot, live demo stream | `sentinel/api.py` |
+| **SQL, PostgreSQL** | schema, COPY bulk load, batched writer, CTEs, window functions, reporting views | `sql/`, `sentinel/db.py` |
+| **pgvector, RAG** | playbook chunks embedded and searched by cosine distance | `sentinel/copilot/knowledge.py` |
+| **LLM APIs, prompt engineering** | Groq via LangChain, grounded prompts with citations | `sentinel/copilot/prompts.py`, `llm.py` |
+| **LangGraph, AI agents** | case-report workflow with a verification guardrail; tool-calling agent | `sentinel/copilot/report.py`, `agent.py` |
+| **MCP** | MCP server exposing the fraud tools to any MCP client (e.g. Claude Desktop) | `sentinel/copilot/mcp_server.py` |
+| **React, Next.js, TypeScript, HTML, CSS** | investigator dashboard, ring graph (d3-force), charts (Recharts) | `dashboard/` |
+| **Streamlit** | Model Lab: threshold simulator, model evaluation, NLP tester, forecast | `lab/app.py` |
+| **Excel, Power BI** | formula-driven Excel report with charts; star-schema dataset + DAX guide | `sentinel/reports.py`, `docs/powerbi.md` |
+| **Docker, Azure, CI/CD** | Dockerfiles, compose stack, Azure Container Apps deploy script and workflow, GitHub Actions | `Dockerfile`, `deploy/azure/`, `.github/workflows/` |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    SIM["Transaction simulator<br/>8,000 users · 900 merchants<br/>4 fraud patterns"] -->|"historical data"| FS
-    SIM -->|"live replay"| API
-    subgraph Service["FastAPI scoring service"]
-        API["POST /transactions/score"] --> FS["Online feature store<br/>27 behavioural features"]
-        FS --> MODEL["XGBoost model"]
-        MODEL --> DEC{"ALLOW / REVIEW / BLOCK"}
-        MODEL --> SHAP["SHAP explanations"]
-        DEC --> LOG[("Scored transaction log")]
-        LOG --> GRAPH["Graph engine (NetworkX)<br/>roles · rings · cycles"]
+    SIM["Transaction simulator<br/>8,000 users · 4 fraud patterns<br/>payment notes"] -->|history| PG
+    SIM -->|live replay| API
+    subgraph Service["FastAPI service"]
+        API["POST /transactions/score"] --> FS["Online feature store<br/>29 features"]
+        NLP["NLP note model"] --> FS
+        FS --> XGB["XGBoost"] --> DEC{"ALLOW / REVIEW / BLOCK<br/>+ SHAP reasons"}
+        DEC --> LOG[("scored log")] --> GRAPH["Graph engine<br/>rings · roles · loops"]
+        subgraph Copilot["AI copilot"]
+            RAG["RAG: playbooks<br/>pgvector"] --> RG["LangGraph case report<br/>facts → retrieve → draft → verify"]
+            AG["LangGraph tool-calling agent"]
+        end
+        GRAPH --> RG
+        LOG --> AG
     end
-    GRAPH --> RINGS["GET /rings"]
-    DEC --> ALERTS["GET /alerts"]
-    RINGS --> UI["Next.js dashboard<br/>alerts · ring graph · accounts"]
-    ALERTS --> UI
+    DEC -->|batched writes| PG[("PostgreSQL<br/>+ pgvector")]
+    PG --> SQLR["SQL reports"] --> AG
+    API --> UI["Next.js dashboard"]
+    MCP["MCP server"] -->|REST| API
+    PG --> BI["Excel / Power BI"]
+    LLM["Groq LLM"] --> RG & AG
 ```
 
-## Dashboard
+## Results
 
-| Fraud-ring graph | Why a payment was flagged |
-|---|---|
-| ![Fraud ring graph](docs/screenshots/rings.png) | ![Alert explanation](docs/screenshots/alert.png) |
+Synthetic data. Evaluated on the **final 9 days**, which the model never saw (117,689 payments, 2.2% fraud).
 
-| Testing an attack scenario |
-|---|
-| ![Account takeover burst blocked](docs/screenshots/test-payment.png) |
-
-- **Overview:** live KPIs (payments scored, flagged, money stopped, latency), flagged payments per hour, active rings and a live alert feed. Click any alert to see its SHAP reasons with real values.
-- **Fraud rings:** every detected ring with an interactive force-directed graph. Victims are blue, mules red, cash-outs purple, arrows show money flow and dashed lines show shared phones.
-- **Test a payment:** one-click scenarios (normal payment, account-takeover burst, collect-request scam) or any custom payment, scored by the live model.
-- **Account lookup:** an account's behaviour, suspected role, ring membership and recent payments.
-- **Start live stream:** one button replays the 9 held-out days through the API as live traffic.
-
-## Fraud patterns simulated
-
-The data is synthetic, generated by `sentinel/simulator.py`, because real UPI transaction data is not public. It models four patterns seen in Indian digital payments:
-
-| Pattern | What happens | Why it's hard |
+| Transaction model | Logistic regression (baseline) | **XGBoost** |
 |---|---|---|
-| **Account takeover** | Attacker logs in on a new phone and drains the account in a burst to mules | Half of attacks use a fresh device; 30% spoof the victim's city |
-| **Collect-request scam** | Victim is tricked into approving a collect request from a stranger | Victim's *own* phone, own city, normal hours |
-| **Mule layering** | Mules forward stolen money in chunks to other mules, then to a cash-out account | Genuine users also forward money (bill splits, rent collection) |
-| **Money cycling** | Colluding accounts pass the same money round a loop to fake turnover | Each payment looks like a normal P2P transfer |
+| PR-AUC | 0.956 | **0.993** |
+| Fraud caught at REVIEW threshold | 96.5% | **99.6%** |
+| Alert precision at REVIEW threshold | 69.0% | **73.0%** |
+| Fraud caught at BLOCK threshold (≥97% precision target) | 70.3% | **92.9%** |
+| Collect-scam recall (hardest pattern) | 84.9% | **96.8%** |
+| Fraud value caught | 96.6% | **99.9%** |
 
-Genuine behaviour deliberately includes risky-looking noise: families sharing one phone, new phones, travel, newly onboarded merchants, night-time spending, and group collections where one person receives from 5–20 friends. Without that noise the problem would be trivially easy.
-
-## Results (held-out test period: last 9 days, 117,689 transactions, 1.4% fraud)
-
-**Transaction model**
-
-| Metric | Logistic regression (baseline) | **XGBoost** |
-|---|---|---|
-| PR-AUC | 0.896 | **0.971** |
-| Recall at REVIEW threshold | 89.0% | **98.2%** |
-| Precision at REVIEW threshold | 69.7% | **72.6%** |
-| Recall at BLOCK threshold (≥97% precision target) | 35.7% | **60.6%** |
-| Fraud value caught | 86.1% | **98.5%** |
-| Collect-scam recall (hardest pattern) | 46.1% | **90.9%** |
-
-PR-AUC is the headline metric rather than accuracy: with 1.4% fraud, a model that approves everything is 98.6% "accurate".
-
-**Fraud-ring detection** (graph engine, test period)
-
-| Metric | Value |
+| Other components | Result |
 |---|---|
-| True rings found | 22 of 23 |
-| Fraud accounts recovered (recall) | 100% |
-| Precision of accounts placed in rings | 82.3% |
-| Mean ring purity | 91% |
+| Effect of adding the NLP note feature | collect-scam recall 90.9% → 96.8% (XGBoost) |
+| NLP note model on its own (customer payments with notes) | PR-AUC 0.80 |
+| Fraud rings found by the graph engine | **23 of 23**, 100% of ring accounts, 83% precision, 95% purity |
+| Regression forecast of hourly payment volume | R² 0.986, MAE 22 (vs 26 for "same hour yesterday") |
+| Live serving latency (server side) | p50 0.8 ms · p95 1.3 ms · p99 2.0 ms |
+| Live replay, 20,000 payments | 100% of fraud flagged, 72% alert precision |
 
-**Live serving** (20,000 transactions streamed over HTTP)
+PR-AUC is the headline metric, not accuracy: a model that approves everything would be 97.8% "accurate" here.
 
-| Metric | Value |
+> **Honest caveats:** the data is synthetic, so these numbers are much higher than a real bank would see. Hourly *fraud* volume turned out to be unforecastable (negative R²) because attacks come in bursts, not on a calendar. Payment volume, which drives analyst workload, is very predictable.
+
+## The AI investigator copilot
+
+| AI case report for an alert | SQL reports on PostgreSQL |
 |---|---|
-| Server-side latency | p50 0.67 ms · p95 1.2 ms · p99 1.95 ms |
-| Fraud caught | 99.6% of fraud transactions flagged |
+| ![AI case report](docs/screenshots/ai-case-report.png) | ![SQL reports](docs/screenshots/sql-reports.png) |
 
-> All results are on synthetic data and will be lower on real-world traffic. The point of the project is the system design and methodology.
+**Case reports** (`POST /copilot/report`) are a LangGraph workflow:
+
+```
+gather_facts ─▶ retrieve_playbooks ─▶ draft ─▶ verify ──(problems, 1 retry)──▶ draft
+   (tools)        (RAG, pgvector)      (LLM)    (guardrail)  └─(ok)─▶ report
+```
+
+- **Grounding:** the LLM sees only facts gathered by tools (transaction, payer, payee, ring) and retrieved playbook passages, and must cite passages like `[02_collect_request_scams#3]`.
+- **Guardrail:** `verify` rejects drafts that mention any account or transaction ID not in the facts, cite passages that weren't retrieved, or miss required sections. After one failed retry, it falls back to a deterministic template report built from the same facts.
+- **No API key?** Reports still work in template mode, so the demo never breaks.
+
+**Chat agent** (`POST /copilot/ask`, *AI copilot* page): a LangGraph tool-calling loop with 8 tools (alerts, transactions, accounts, rings, live stats, SQL reports, playbook search).
+
+**MCP server:** the same tools are available to any MCP client:
+
+```json
+{"mcpServers": {"upi-sentinel": {"command": "python", "args": ["-m", "sentinel.copilot.mcp_server"],
+                                 "cwd": "/path/to/upi-sentinel"}}}
+```
+
+**Knowledge base:** six investigation playbooks written for this project (account takeover, collect scams, money mules, money cycling, escalation, signal glossary), chunked by section into 25 passages. Embeddings are 384-dimensional: a hashed word + character n-gram embedder works offline by default, and `EMBEDDINGS_MODEL=sentence-transformers/all-MiniLM-L6-v2` swaps in neural embeddings of the same size. Vectors are searched with pgvector's cosine distance, or in memory when the extension isn't installed.
+
+## Dashboard and tools
+
+| Fraud-ring graph | Testing a collect-request scam (NLP reason on top) |
+|---|---|
+| ![Fraud rings](docs/screenshots/rings.png) | ![Test a payment](docs/screenshots/test-payment.png) |
+
+| Streamlit Model Lab | Alert explanation |
+|---|---|
+| ![Model Lab](docs/screenshots/model-lab.png) | ![Alert](docs/screenshots/alert.png) |
+
+- **Next.js dashboard:** overview (live KPIs, chart, rings, alerts), fraud-ring graph, test-a-payment scenarios, account lookup, AI copilot, SQL reports. One button replays the held-out days as live traffic.
+- **Streamlit Model Lab** (`make lab`): move the REVIEW/BLOCK thresholds and see fraud caught, false alarms and analyst-hours per day change. Also PR/ROC curves, confusion matrix, an NLP note tester and the workload forecast.
+- **EDA notebook** (`notebooks/01_eda.ipynb`): each finding is linked to the modelling decision it drove.
+- **Excel report** (`reports/UPI_Sentinel_Fraud_Report.xlsx`): KPI summary built from live formulas (SUM, IFERROR, INDEX/MATCH), daily, type, channel and hour sheets with charts, rings, and a model scorecard.
+- **Power BI:** star schema (`fact_payments`, `dim_date`, `dim_account`, `dim_channel`) plus relationships, DAX measures and a page layout in [docs/powerbi.md](docs/powerbi.md).
 
 ## Quick start
 
 Needs Python 3.11+ and Node.js 20+.
 
 ```bash
-make install           # Python packages + dashboard packages
-make pipeline          # generate data -> train + evaluate -> detect rings (~1 min)
-make serve             # terminal 1: API on http://localhost:8000  (API docs at /docs)
-make dashboard         # terminal 2: dashboard on http://localhost:3000
+make install           # Python + dashboard packages
+make pipeline          # simulate → train (NLP + XGBoost) → rings → forecast → Excel/Power BI (~1 min)
+make serve             # terminal 1: API on :8000  (docs at /docs)
+make dashboard         # terminal 2: dashboard on :3000 → press "Start live stream"
+make lab               # optional: Streamlit Model Lab on :8501
 ```
 
-Open http://localhost:3000 and press **Start live stream**.
-
-Other commands:
+**With PostgreSQL** (enables SQL reports and saved case reports):
 
 ```bash
-make replay            # stream test days from the command line and print detection stats
-make test              # 21 Python tests + dashboard lint
+export DATABASE_URL=postgresql+psycopg://postgres@localhost:5432/sentinel
+make db                # create schema, bulk-load history + fraud reports
+make serve
 ```
 
-Or with Docker:
+**With the LLM copilot:** get a free key at console.groq.com, then `export GROQ_API_KEY=gsk_...` before `make serve`. The default model is `openai/gpt-oss-120b`; override it with `GROQ_MODEL`.
+
+**Everything in Docker** (PostgreSQL + pgvector, API, dashboard, Model Lab):
 
 ```bash
-docker compose up --build     # API on :8000 and dashboard on :3000
+docker compose up --build      # :3000 dashboard · :8000 API · :8501 lab · :5432 Postgres
 ```
 
-### Score a payment
+**Azure:** `./deploy/azure/deploy.sh` deploys to Azure Container Apps. Images are built in Azure Container Registry, and Azure Database for PostgreSQL with pgvector is optional. See [docs/deploy-azure.md](docs/deploy-azure.md).
 
-```bash
-curl -X POST localhost:8000/transactions/score -H 'content-type: application/json' -d '{
-  "timestamp": "2026-11-30T23:50:00", "payer_id": "U00042", "payee_id": "X0101",
-  "payee_type": "user", "amount": 24000, "channel": "collect",
-  "device_id": "DNEW999", "city": "Delhi"
-}'
-```
-
-```json
-{
-  "decision": "BLOCK",
-  "fraud_probability": 0.54624,
-  "reasons": [
-    {"reason": "new device for this payer", "detail": "yes", "impact": 3.297},
-    {"reason": "transaction amount", "detail": "Rs 24,000", "impact": 2.155},
-    {"reason": "payer account age", "detail": "30 days old", "impact": 1.923}
-  ],
-  "latency_ms": 2.91
-}
-```
-
-The thresholds are tuned on validation data rather than fixed at 0.5. Training up-weights the rare fraud class, so a BLOCK can come from a probability below 0.5.
-
-### API
+## API
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /transactions/score` | Score a payment: decision, probability, top reasons |
-| `GET /alerts` | Recent REVIEW / BLOCK payments |
-| `GET /rings` | Fraud rings found in recent traffic: members, roles, victims, amount, cycles |
-| `GET /rings/{id}` | One ring with its graph (nodes and money / shared-phone links) |
-| `GET /timeline` | Decision counts per time bucket |
-| `POST /demo/start`, `/demo/stop`, `GET /demo/status` | Built-in live stream of the held-out test days |
-| `GET /accounts/{id}` | Account profile, suspected role and ring membership |
-| `GET /stats` | Decision counts and latency percentiles |
-| `GET /health` | Liveness and warm-up status |
+| `POST /transactions/score` | Score a payment (incl. its note): decision, probability, reasons |
+| `GET /transactions/{id}` · `GET /alerts` | One scored payment · recent REVIEW/BLOCK payments |
+| `GET /rings` · `GET /rings/{id}` | Detected rings · one ring with graph data |
+| `GET /accounts/{id}` | Behaviour, suspected role, ring membership, recent payments |
+| `GET /analytics` · `GET /analytics/{name}` | Saved SQL reports on PostgreSQL |
+| `POST /copilot/report` | LangGraph case report for a transaction or ring |
+| `POST /copilot/ask` | Tool-calling agent (needs `GROQ_API_KEY`) |
+| `GET /copilot/search` · `GET /copilot/status` | RAG search over playbooks · copilot configuration |
+| `GET /stats` · `GET /timeline` | Decision counts, latency, hourly timeline |
+| `POST /demo/start` · `/demo/stop` · `GET /demo/status` | Live replay of the held-out days |
 
-## How it works
+## How the detection works
 
-**Features** (`sentinel/features.py`): 27 features in five groups.
-- *Amount behaviour:* size, and how unusual it is for this payer (running z-score)
-- *Velocity:* payments in the last 10 minutes / 1 hour / 24 hours, time since last payment
-- *Device & location:* new device, number of accounts using the same phone, new city
-- *Payee risk:* account age, how many different people paid it today, whether it forwards what it receives
-- *Pass-through:* is the payer sending on money it just received (amount match, ratio)
+**Features** (`sentinel/features.py`, 29 in total) are computed one payment at a time from *earlier* payments only. The same code serves training and live scoring, so there is no training/serving skew. They cover amount behaviour (per-payer z-score), velocity (10 min / 1 h / 24 h), device and location (new device, accounts per phone, new city), payee risk (account age, distinct payers, forwarding ratio), pass-through (forwarding money just received), and the payment note (NLP scam-likeness). Late, out-of-order events are handled safely.
 
-**Model** (`sentinel/model.py`): XGBoost with class weighting, compared against a logistic regression baseline. REVIEW threshold is tuned to ≥60% precision and BLOCK to ≥97% precision on a 4-day validation window before the test period.
+**Model** (`sentinel/model.py`): the NLP model is trained on the fit window only, then becomes a feature. XGBoost uses class weighting. The REVIEW threshold targets ≥60% precision and BLOCK targets ≥97% precision, both tuned on a 4-day validation window that sits before the test period.
 
-**Graph engine** (`sentinel/graph.py`):
-1. Payments above the REVIEW threshold become suspicious edges.
-2. Accounts get roles. Senders only → *victim*; receive and forward → *mule*; receive only → *cash-out*.
-3. A mule needs corroboration: several suspicious payments in, a phone shared with another suspect, a place in a money loop, or receiving from a confirmed mule. This rule raised ring precision from 62% to 82% while still finding 22 of 23 rings.
-4. Rings are connected groups linked by money or shared devices. Directed cycles reveal money cycling.
+**Graph engine** (`sentinel/graph.py`): suspicious payments become edges. Roles come from the direction of money (victim, mule, cash-out). An account only counts as a mule with corroboration: several suspicious payments in, a shared phone, a place in a money loop, or money received from a confirmed mule. This rule raised ring precision from 62% to over 80%. Rings are connected groups, and directed cycles reveal money cycling.
+
+**Database** (`sql/schema.sql`): `transactions` (history + live, with score, decision and JSONB reasons), `fraud_reports` (ground truth arriving later), `accounts`, `rings`, `ring_members`, `case_reports`, `kb_chunks` (pgvector), and reporting views. Live writes go through a background batching writer, so the database never slows scoring.
 
 ## Project structure
 
 ```
 sentinel/
-  simulator.py   synthetic UPI traffic + fraud patterns
+  simulator.py   synthetic UPI traffic, 4 fraud patterns, payment notes
   features.py    online feature store (shared by training and serving)
+  nlp.py         payment-note scam classifier
   model.py       training, evaluation, thresholds, SHAP explanations
   graph.py       fraud-ring detection and evaluation
+  forecast.py    Ridge regression workload forecast
+  db.py          PostgreSQL schema, COPY loader, batched writer, analytics
+  reports.py     Excel report + Power BI star schema
   api.py         FastAPI service
-dashboard/         Next.js + TypeScript investigator dashboard (Recharts, d3-force)
-  app/             pages: overview, rings, score, accounts
-  components/      ring graph, alert drawer, live-stream control, charts
-scripts/replay.py  streams test days into the API as live traffic
-tests/             unit tests (features, graph, simulator) and API tests
-artifacts/         trained model, thresholds, metrics, detected rings
+  copilot/       knowledge base + RAG, LLM, LangGraph report workflow, agent, MCP server
+sql/             schema.sql + analytics/*.sql (named reports)
+dashboard/       Next.js + TypeScript investigator dashboard
+lab/app.py       Streamlit Model Lab
+notebooks/       executed EDA notebook (+ the script that builds it)
+deploy/azure/    Azure Container Apps deployment script
+tests/           unit, API, database, pgvector, copilot (scripted fake LLM) and analytics tests
 ```
 
 ## Roadmap
-
+- [x] Investigator dashboard with interactive ring graph
+- [x] PostgreSQL storage, SQL analytics, pgvector RAG
+- [x] AI copilot: LangGraph case reports, tool-calling agent, MCP server
 - [ ] Kafka (Redpanda) event stream between producer and scorer
-- [x] Next.js investigator dashboard with an interactive ring graph
 - [ ] MLflow experiment tracking, drift detection and automatic retraining
-- [ ] LLM-written case summaries for analysts, grounded in the SHAP reasons
-- [ ] Deploy to Azure Container Apps / AWS ECS with a Postgres-backed feature store
+- [ ] Redis-backed feature store so the API can run several replicas
 
 ## Limitations
-
-- Synthetic data. Patterns are realistic but simplified, and real fraudsters adapt.
-- In-memory state. A production system would use Redis or Postgres for the feature store and the transaction log.
-- Labels are perfect here. Real fraud labels arrive late, and some fraud is never reported.
+- **Synthetic data.** The patterns are realistic but simplified, real fraudsters adapt, and real metrics would be much lower.
+- **Single-replica state.** The feature store and scored log live in API memory. Production would use Redis or Postgres.
+- **Clean labels.** Here every fraud is eventually reported, but real labels arrive late and some fraud is never reported.
+- **Illustrative playbooks.** The copilot's playbooks are written for this project. They are not bank or regulator documents.

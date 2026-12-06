@@ -26,8 +26,10 @@
     "payee_out_in_ratio_24h",
     "payer_in_log_amt_6h",
     "payer_passthrough_ratio",
-    "closest_recent_in_gap"
+    "closest_recent_in_gap",
+    "has_note",
+    "note_risk"
   ],
-  "review_threshold": 0.000800253648776561,
-  "block_threshold": 0.10554306954145432
+  "review_threshold": 0.0004850538680329919,
+  "block_threshold": 0.02462865598499775
 }

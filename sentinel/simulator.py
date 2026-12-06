@@ -50,8 +50,37 @@ MERCHANT_CATEGORIES = {
 
 TXN_COLUMNS = [
     "txn_id", "timestamp", "payer_id", "payee_id", "payee_type", "amount",
-    "channel", "device_id", "city", "merchant_category", "is_fraud", "fraud_type",
+    "channel", "device_id", "city", "merchant_category", "note", "is_fraud", "fraud_type",
 ]
+
+# ---------------------------------------------------------------- payment notes
+# UPI lets the payer (or the requester, for collect requests) attach a short
+# remark. Scam collect requests often carry tell-tale wording; genuine notes
+# overlap with it ("refund", "advance", "fees"), so the NLP model has to learn
+# context, not single keywords.
+P2P_NOTES = [
+    "rent", "dinner", "dinner split", "movie tickets", "chai", "petrol share", "bday gift", "thanks!",
+    "trip contribution", "maid salary", "electricity bill share", "groceries", "loan return", "fees",
+    "cab", "party", "gift for mom", "office lunch", "refund for extra paid", "as discussed",
+    "advance for flat", "wifi bill", "milk", "tuition fees", "repaid", "gym", "cricket kit",
+    "pocket money", "medicine", "book money", "sorry for late", "your share", "zomato split",
+    "netflix share", "advance salary", "bhai ka paisa", "mummy", "for tickets", "college fees",
+]
+MERCHANT_NOTES = ["order", "bill", "bill payment", "invoice", "payment", "recharge", "fuel", "groceries"]
+GROUP_NOTES = ["goa trip", "society maintenance", "farewell gift", "wedding gift collection",
+               "reunion dinner", "festival contribution", "office party fund", "trek booking"]
+SCAM_NOTES = [
+    "kyc update charges", "refund processing fee", "lottery prize tax", "cashback verification",
+    "electricity disconnection fine", "olx advance for item", "army officer advance payment",
+    "job registration fee", "courier customs clearance", "credit card reward points redemption",
+    "insurance policy bonus release", "part time job task deposit", "amazon refund verify",
+    "kbc prize gst", "govt scheme subsidy processing", "sim block reactivation charge",
+    "loan approval processing fee", "account unblock verification", "bank kyc pending fine",
+    "work from home security deposit", "parcel release charges", "gift card claim fee",
+]
+SCAM_FLAVOUR = ["", "", " urgent", " pls pay", " sir", " immediately", " today only", " 2nd attempt"]
+LAUNDER_NOTES = ["", "", "", "settlement", "payment", "transfer", "ok", "done"]
+CYCLE_NOTES = ["invoice", "trade settlement", "goods payment", "stock payment", "consultancy fee"]
 
 
 @dataclass
@@ -71,6 +100,8 @@ class Simulator:
     def __init__(self, cfg: SimConfig | None = None):
         self.cfg = cfg = cfg or SimConfig()
         self.rng = np.random.default_rng(cfg.seed)
+        # separate stream for notes so adding notes doesn't change any other behaviour
+        self.note_rng = np.random.default_rng(cfg.seed + 1000)
         self.start = pd.Timestamp(cfg.start)
         self.end = self.start + pd.Timedelta(days=cfg.days)
         self.rows: list[dict] = []
@@ -90,13 +121,36 @@ class Simulator:
         span = max((hi - lo).total_seconds(), 0.0)
         return lo + pd.Timedelta(seconds=float(self.rng.uniform(0, span)))
 
+    def _note(self, fraud_type: str, payee_type: str) -> str:
+        r = self.note_rng
+        if fraud_type == "collect_scam":
+            if r.random() < 0.2:  # some scammers use innocent-looking notes
+                return str(r.choice(P2P_NOTES + ["payment", "advance", ""]))
+            note = str(r.choice(SCAM_NOTES)) + str(r.choice(SCAM_FLAVOUR))
+            return note.upper() if r.random() < 0.15 else note
+        if fraud_type == "account_takeover":
+            return "" if r.random() < 0.7 else str(r.choice(["transfer", "urgent", "payment", "sent"]))
+        if fraud_type == "mule_layering":
+            return str(r.choice(LAUNDER_NOTES))
+        if fraud_type == "money_cycling":
+            return f"{r.choice(CYCLE_NOTES)} {int(r.integers(1000, 9999))}"
+        if payee_type == "merchant":
+            return "" if r.random() < 0.8 else str(r.choice(MERCHANT_NOTES))
+        if r.random() < 0.45:
+            return ""
+        if r.random() < 0.01:  # genuine notes that sound scammy ("refund processing" between friends)
+            return str(r.choice(["refund processing", "kyc docs fee", "registration fee", "advance payment"]))
+        return str(r.choice(P2P_NOTES))
+
     def _add(self, ts, payer, payee, payee_type, amount, channel, device, city,
-             category="", is_fraud=0, fraud_type="none"):
+             category="", is_fraud=0, fraud_type="none", note=None):
+        if note is None:
+            note = self._note(fraud_type, payee_type)
         self.rows.append({
             "timestamp": ts, "payer_id": payer, "payee_id": payee,
             "payee_type": payee_type, "amount": round(float(max(amount, 1.0)), 2),
             "channel": channel, "device_id": device, "city": city,
-            "merchant_category": category, "is_fraud": is_fraud,
+            "merchant_category": category, "note": note, "is_fraud": is_fraud,
             "fraud_type": fraud_type,
         })
 
@@ -224,6 +278,7 @@ class Simulator:
             org = self.users[str(rng.choice(uids))]
             t0 = self._rand_time(max(org.created, self.start), self.end - pd.Timedelta(days=1))
             share = rng.uniform(300, 4000)
+            group_note = str(self.note_rng.choice(GROUP_NOTES))
             payers = rng.choice(uids, size=int(rng.integers(5, 20)), replace=False)
             total = 0.0
             for p in payers:
@@ -234,7 +289,8 @@ class Simulator:
                 if ts < pu.created or ts >= self.end:
                     continue
                 self._add(ts, pu.uid, org.uid, "user", share * rng.uniform(0.95, 1.05),
-                          "collect" if rng.random() < 0.4 else "intent", pu.devices[0], pu.city)
+                          "collect" if rng.random() < 0.4 else "intent", pu.devices[0], pu.city,
+                          note=group_note)
                 total += share
             ts = t0 + pd.Timedelta(hours=float(rng.uniform(2, 30)))
             if total and ts < self.end:

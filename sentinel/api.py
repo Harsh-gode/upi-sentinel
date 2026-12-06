@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+import uuid
 from collections import Counter, deque
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -27,7 +28,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import __version__
+from . import db as dbmod
 from .config import TRAIN_DAYS, TRANSACTIONS_CSV
+from .copilot.knowledge import KnowledgeBase
+from .copilot.llm import get_chat_model, llm_config
+from .data import load_transactions
 from .features import FeatureStore
 from .graph import detect_rings
 from .model import FraudModel
@@ -48,6 +53,7 @@ class Transaction(BaseModel):
     device_id: str
     city: str
     merchant_category: str | None = ""
+    note: str | None = Field("", max_length=200, description="payment remark / collect-request note")
 
 
 class Reason(BaseModel):
@@ -92,15 +98,18 @@ class State:
         self.demo_rate = 0
         self.demo_errors = 0
         self.demo_last_error: str | None = None
+        # database (optional)
+        self.engine = None
+        self.writer: dbmod.TxnWriter | None = None
+        self.pgvector = False
+        self.kb: KnowledgeBase | None = None
 
 
 state = State()
 
 
 def _load_csv(path) -> pd.DataFrame | None:
-    if not os.path.exists(path):
-        return None
-    return pd.read_csv(path, parse_dates=["timestamp"]).fillna({"merchant_category": ""})
+    return load_transactions(path) if os.path.exists(path) else None
 
 
 def warm_up(csv_path=TRANSACTIONS_CSV, days: int = TRAIN_DAYS):
@@ -115,17 +124,25 @@ def warm_up(csv_path=TRANSACTIONS_CSV, days: int = TRAIN_DAYS):
         state.store.update(txn)
         state.warmup_txns += 1
     cols = ["txn_id", "timestamp", "payer_id", "payee_id", "payee_type", "amount",
-            "channel", "device_id", "city", "merchant_category"]
+            "channel", "device_id", "city", "merchant_category", "note"]
     state.demo_rows = df.loc[df["timestamp"] >= cutoff, cols].to_dict("records")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     state.model = FraudModel()
+    state.store = FeatureStore(note_model=state.model.note_model)
+    state.engine = dbmod.get_engine()
+    if state.engine is not None:
+        state.pgvector = dbmod.init_schema(state.engine)
+        state.writer = dbmod.TxnWriter(state.engine)
+    state.kb = KnowledgeBase(state.engine, use_pgvector=state.pgvector)
     warm_up(os.getenv("SENTINEL_WARMUP_CSV", str(TRANSACTIONS_CSV)),
             int(os.getenv("SENTINEL_WARMUP_DAYS", str(TRAIN_DAYS))))
     yield
     state.demo_stop.set()
+    if state.writer is not None:
+        state.writer.close()
 
 
 app = FastAPI(
@@ -140,18 +157,23 @@ app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*
 def score_record(record: dict) -> dict:
     """Score one payment and record it. Shared by the API endpoint and the demo stream."""
     t0 = time.perf_counter()
+    record = {**record, "txn_id": record.get("txn_id") or f"MAN-{uuid.uuid4().hex[:10].upper()}",
+              "note": record.get("note") or ""}
     with state.lock:
         feats = state.store.process(record)
         p = state.model.score(feats)
         decision = state.model.decision(p)
-        reasons = state.model.explain(feats) if decision != "ALLOW" else []
+        reasons = state.model.explain(feats, note=record["note"]) if decision != "ALLOW" else []
         latency = (time.perf_counter() - t0) * 1000
-        state.log.append({**record, "timestamp": pd.Timestamp(record["timestamp"]),
-                          "score": p, "decision": decision, "reasons": reasons})
+        entry = {**record, "timestamp": pd.Timestamp(record["timestamp"]),
+                 "score": p, "decision": decision, "reasons": reasons}
+        state.log.append(entry)
         state.decisions[decision] += 1
         state.amounts[decision] += float(record["amount"])
         state.latencies.append(latency)
-    return {"txn_id": record.get("txn_id"), "fraud_probability": round(p, 5), "decision": decision,
+    if state.writer is not None:
+        state.writer.submit(entry)
+    return {"txn_id": record["txn_id"], "fraud_probability": round(p, 5), "decision": decision,
             "reasons": reasons, "latency_ms": round(latency, 2)}
 
 
@@ -162,12 +184,23 @@ def _public(t: dict) -> dict:
 @app.get("/health")
 def health():
     return {"status": "ok", "model_loaded": state.model is not None,
-            "accounts_tracked": len(state.store.accounts), "warmup_txns": state.warmup_txns}
+            "accounts_tracked": len(state.store.accounts), "warmup_txns": state.warmup_txns,
+            "database": state.engine is not None, "pgvector": state.pgvector,
+            "db_rows_written": state.writer.written if state.writer else 0}
 
 
 @app.post("/transactions/score", response_model=ScoreResponse)
 def score(txn: Transaction):
     return score_record(txn.model_dump())
+
+
+@app.get("/transactions/{txn_id}")
+def transaction(txn_id: str):
+    with state.lock:
+        hit = next((t for t in reversed(state.log) if t.get("txn_id") == txn_id), None)
+    if hit is None:
+        raise HTTPException(404, "unknown transaction (only live-scored payments are kept)")
+    return _public(hit)
 
 
 @app.get("/alerts")
@@ -223,6 +256,11 @@ def _rings() -> dict:
     else:
         result = {"rings": [], "roles": {}}
     state.rings_cache, state.rings_cache_at, state.rings_cache_len = result, time.time(), scored
+    if state.engine is not None and rows:
+        try:
+            dbmod.save_rings(state.engine, result["rings"])
+        except Exception:  # reporting snapshot only - never break the API
+            pass
     return result
 
 
@@ -249,7 +287,8 @@ def account(account_id: str):
         if st is None:
             raise HTTPException(404, "unknown account")
         recent = [t for t in state.log if account_id in (t["payer_id"], t["payee_id"])]
-        info = {"payments_sent": st.n_out, "devices": len(st.devices), "cities": sorted(st.cities),
+        info = {"payments_sent": st.n_out, "devices": len(st.devices), "device_ids": sorted(st.devices)[:10],
+                "cities": sorted(st.cities),
                 "distinct_payees": len(st.payees)}
     ring = next((r["ring_id"] for r in result["rings"] if account_id in r["members"]), None)
     return {
@@ -314,3 +353,111 @@ def demo_stop():
     if state.demo_thread is not None:
         state.demo_thread.join(timeout=5)
     return demo_status()
+
+
+# ------------------------------------------------------------------ SQL analytics
+@app.get("/analytics")
+def analytics_list():
+    return [{"name": n, "description": q["description"]} for n, q in dbmod.list_analytics().items()]
+
+
+@app.get("/analytics/{name}")
+def analytics_run(name: str):
+    if state.engine is None:
+        raise HTTPException(503, "database not configured - set DATABASE_URL")
+    if state.writer is not None:
+        state.writer.flush(timeout=5)
+    try:
+        return {"name": name, "rows": dbmod.run_analytics(state.engine, name)}
+    except KeyError:
+        raise HTTPException(404, f"unknown report {name}") from None
+
+
+# ------------------------------------------------------------------ AI copilot
+class LocalBackend:
+    """Copilot tools reading this process's state directly (no HTTP round-trip)."""
+
+    @staticmethod
+    def _safe(fn, *args):
+        try:
+            return fn(*args)
+        except HTTPException:
+            return None
+
+    def transaction(self, txn_id):
+        return self._safe(transaction, txn_id)
+
+    def account(self, account_id):
+        return self._safe(account, account_id)
+
+    def ring(self, ring_id):
+        return self._safe(ring_detail, ring_id)
+
+    def rings(self, limit=10):
+        return rings(limit)["rings"]
+
+    def alerts(self, limit=10):
+        return alerts(limit=limit, decision=None)
+
+    def stats(self):
+        return stats()
+
+    def report(self, name):
+        if state.engine is None:
+            return None
+        return self._safe(analytics_run, name)["rows"] if name in dbmod.list_analytics() else None
+
+    def search_playbooks(self, query, k=4):
+        return state.kb.search(query, k)
+
+
+class ReportRequest(BaseModel):
+    subject_type: Literal["transaction", "ring"]
+    subject_id: str
+
+
+class AskRequest(BaseModel):
+    question: str = Field(..., min_length=3, max_length=1000)
+
+
+@app.get("/copilot/status")
+def copilot_status():
+    return {"llm": llm_config(), **(state.kb.info if state.kb else {})}
+
+
+@app.get("/copilot/search")
+def copilot_search(q: str = Query(..., min_length=2), k: int = Query(4, ge=1, le=10)):
+    return state.kb.search(q, k)
+
+
+@app.post("/copilot/report")
+def copilot_report(req: ReportRequest):
+    from .copilot.report import write_case_report
+
+    try:
+        out = write_case_report(LocalBackend(), req.subject_type, req.subject_id, llm=get_chat_model())
+    except Exception as exc:  # LLM provider errors etc. -> template report, never a 500
+        from .copilot.report import write_case_report as wcr
+
+        out = wcr(LocalBackend(), req.subject_type, req.subject_id, llm=None)
+        out["mode"] = f"template (LLM error: {type(exc).__name__})"
+    if state.engine is not None:
+        try:
+            dbmod.save_case_report(state.engine, req.subject_type, req.subject_id, out["mode"], out["report"],
+                                   out["sources"])
+        except Exception:
+            pass
+    return out
+
+
+@app.post("/copilot/ask")
+def copilot_ask(req: AskRequest):
+    from .copilot.agent import ask
+
+    llm = get_chat_model()
+    if llm is None:
+        raise HTTPException(503, "The copilot chat needs an LLM. Set GROQ_API_KEY and restart the API.")
+    try:
+        return ask(LocalBackend(), llm, req.question)
+    except Exception as exc:
+        raise HTTPException(502, f"LLM call failed: {exc}") from exc

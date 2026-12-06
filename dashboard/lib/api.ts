@@ -21,6 +21,7 @@ export interface ScoredTxn {
   device_id: string;
   city: string;
   merchant_category?: string;
+  note?: string;
   score: number;
   decision: Decision;
   reasons: Reason[];
@@ -82,6 +83,7 @@ export interface Account {
   account_id: string;
   payments_sent: number;
   devices: number;
+  device_ids?: string[];
   cities: string[];
   distinct_payees: number;
   suspicious_role: string | null;
@@ -89,6 +91,27 @@ export interface Account {
   recent_flagged: number;
   recent_total: number;
   recent: ScoredTxn[];
+}
+
+export interface CaseReport {
+  subject_type: "transaction" | "ring";
+  subject_id: string;
+  mode: string;
+  report: string;
+  steps: string[];
+  sources: { id: string; title: string; section: string; score: number }[];
+}
+
+export interface AskResult {
+  answer: string;
+  tool_calls: { tool: string; args: Record<string, unknown>; result_preview?: string }[];
+}
+
+export interface CopilotStatus {
+  llm: { provider: string; model: string; configured: boolean };
+  chunks: number;
+  embeddings: string;
+  vector_store: string;
 }
 
 export async function getJSON<T>(path: string): Promise<T> {

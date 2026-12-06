@@ -1,9 +1,44 @@
+# Full stack:  docker compose up --build
+#   dashboard  http://localhost:3000      API docs  http://localhost:8000/docs
+#   Model Lab  http://localhost:8501      PostgreSQL + pgvector on localhost:5432
+# Optional LLM copilot:  GROQ_API_KEY=gsk_... docker compose up --build
 services:
-  api:
-    build: .
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: sentinel
+      POSTGRES_DB: sentinel
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+
+  # one-off: create schema, load history + fraud reports
+  db-init:
     image: upi-sentinel:latest
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:sentinel@db:5432/sentinel
+    command: ["python", "-m", "sentinel.db", "init", "--load"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    image: upi-sentinel:latest
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:sentinel@db:5432/sentinel
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
     ports:
       - "8000:8000"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
 
   dashboard:
     build:
@@ -15,13 +50,13 @@ services:
     depends_on:
       - api
 
-  # Optional: stream the held-out test days through the API from a separate container
-  #   docker compose --profile demo up
-  # (The dashboard's "Start live stream" button does the same thing from the browser.)
-  replayer:
+  lab:
     image: upi-sentinel:latest
-    profiles: ["demo"]
+    command: ["streamlit", "run", "lab/app.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]
+    ports:
+      - "8501:8501"
     depends_on:
-      api:
-        condition: service_healthy
-    command: ["python", "scripts/replay.py", "--url", "http://api:8000", "--limit", "20000"]
+      - db-init
+
+volumes:
+  pgdata:

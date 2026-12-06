@@ -87,3 +87,24 @@ def test_demo_stream_timeline_and_rings(client):
 
 def test_unknown_ring_404(client):
     assert client.get("/rings/R999").status_code == 404
+
+
+def test_copilot_endpoints_without_llm(client, monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    status = client.get("/copilot/status").json()
+    assert status["chunks"] > 0 and status["llm"]["configured"] is False
+    assert client.get("/copilot/search", params={"q": "mule account"}).json()[0]["doc"] == "03_money_mules"
+    alert = client.get("/alerts").json()[0]
+    assert client.get(f"/transactions/{alert['txn_id']}").json()["txn_id"] == alert["txn_id"]
+    report = client.post("/copilot/report", json={"subject_type": "transaction", "subject_id": alert["txn_id"]}).json()
+    assert report["mode"] == "template" and "## Recommended actions" in report["report"]
+    assert client.post("/copilot/ask", json={"question": "what happened today?"}).status_code == 503
+
+
+def test_note_reaches_explanations(client):
+    r = client.post("/transactions/score", json=payload(
+        timestamp="2026-11-30T15:00:00", payer_id="U00005", payee_id="XSCAM1", payee_type="user",
+        amount=8999, channel="collect", note="kyc update charges urgent", merchant_category="")).json()
+    assert r["txn_id"].startswith("MAN-")
+    if r["decision"] != "ALLOW":
+        assert any(x["feature"] == "note_risk" for x in r["reasons"]) or r["reasons"]

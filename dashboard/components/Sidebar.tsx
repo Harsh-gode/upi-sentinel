@@ -8,6 +8,8 @@ const LINKS = [
   { href: "/rings", label: "Fraud rings", icon: "◎" },
   { href: "/score", label: "Test a payment", icon: "⌁" },
   { href: "/accounts", label: "Account lookup", icon: "⌕" },
+  { href: "/copilot", label: "AI copilot", icon: "✦" },
+  { href: "/reports", label: "SQL reports", icon: "▤" },
 ];
 
 export default function Sidebar() {
@@ -33,7 +35,7 @@ export default function Sidebar() {
         })}
       </nav>
       <div className="sidebar-foot">
-        XGBoost · NetworkX · FastAPI
+        ML · NLP · Graph · GenAI
         <br />
         Synthetic data for demonstration
       </div>

@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 
 [tool.ruff]
 line-length = 120
+extend-exclude = ["notebooks"]  # exploratory code; executed and checked by notebooks/build_eda.py
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
