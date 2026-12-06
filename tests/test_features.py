@@ -48,3 +48,22 @@ def test_mule_passthrough_signal():
     f = store.compute(txn(20, payer="MULE", payee="CASH", amount=9500))
     assert f["payer_passthrough_ratio"] > 0.9
     assert f["closest_recent_in_gap"] < 0.1
+
+
+def test_describe_is_readable():
+    import math
+
+    from sentinel.features import describe
+
+    assert describe("log_amount", math.log1p(24000)) == "Rs 24,000"
+    assert describe("device_n_accounts", 3) == "3 accounts use this phone"
+    assert describe("new_device", 1.0) == "yes"
+    assert "hours old" in describe("payee_log_age_h", math.log1p(5))
+
+
+def test_out_of_order_events_do_not_crash():
+    store = FeatureStore()
+    store.process(txn(600, payer="U1", payee="U2"))  # later event arrives first
+    f = store.process(txn(0, payer="U1", payee="U2"))  # then an earlier one
+    assert f["payer_log_age_h"] == 0.0 and f["log_secs_since_last"] >= 0.0
+    assert store.compute(txn(5, payer="U1", payee="U9"))["payee_log_age_h"] == 0.0

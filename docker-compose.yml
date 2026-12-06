@@ -5,8 +5,19 @@ services:
     ports:
       - "8000:8000"
 
-  # Streams the held-out test days into the API as live traffic:
+  dashboard:
+    build:
+      context: ./dashboard
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+  # Optional: stream the held-out test days through the API from a separate container
   #   docker compose --profile demo up
+  # (The dashboard's "Start live stream" button does the same thing from the browser.)
   replayer:
     image: upi-sentinel:latest
     profiles: ["demo"]

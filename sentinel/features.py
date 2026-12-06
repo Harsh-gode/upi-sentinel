@@ -134,11 +134,11 @@ class FeatureStore:
             "log_amount": log_amt,
             "amount_z": float(np.clip(amount_z, -6, 6)),
             "payer_log_txn_count": math.log1p(payer.n_out),
-            "payer_log_age_h": math.log1p((ts - payer.first_seen) / H),
+            "payer_log_age_h": math.log1p(max(ts - payer.first_seen, 0.0) / H),
             "hour_sin": math.sin(2 * math.pi * hour / 24),
             "hour_cos": math.cos(2 * math.pi * hour / 24),
             "is_night": float(hour < 5),
-            "log_secs_since_last": math.log1p(ts - payer.last_out_ts) if payer.last_out_ts else -1.0,
+            "log_secs_since_last": math.log1p(max(ts - payer.last_out_ts, 0.0)) if payer.last_out_ts else -1.0,
             "out_cnt_10m": float(sum(1 for t, _ in out if ts - t <= 600)),
             "out_cnt_1h": float(len(out_1h)),
             "out_log_amt_1h": math.log1p(sum(out_1h)),
@@ -150,7 +150,7 @@ class FeatureStore:
             "payee_is_merchant": float(txn["payee_type"] == "merchant"),
             "channel_collect": float(txn["channel"] == "collect"),
             "channel_qr": float(txn["channel"] == "qr"),
-            "payee_log_age_h": math.log1p((ts - payee.first_seen) / H),
+            "payee_log_age_h": math.log1p(max(ts - payee.first_seen, 0.0) / H),
             "payee_in_distinct_payers_24h": float(len({p for _, _, p in p_in})),
             "payee_in_cnt_1h": float(sum(1 for t, _, _ in p_in if ts - t <= H)),
             "payee_in_log_amt_24h": math.log1p(p_in_amt_24h),
@@ -168,12 +168,15 @@ class FeatureStore:
         log_amt = math.log1p(amount)
         payer = self._get(txn["payer_id"], ts)
         payee = self._get(txn["payee_id"], ts)
+        # late-arriving (out-of-order) events: keep the earliest time we have seen
+        payer.first_seen = min(payer.first_seen, ts)
+        payee.first_seen = min(payee.first_seen, ts)
 
         payer.n_out += 1
         delta = log_amt - payer.mean_log_amt
         payer.mean_log_amt += delta / payer.n_out
         payer.m2_log_amt += delta * (log_amt - payer.mean_log_amt)
-        payer.last_out_ts = ts
+        payer.last_out_ts = max(payer.last_out_ts or ts, ts)
         payer.devices.add(txn["device_id"])
         payer.cities.add(txn["city"])
         payer.payees.add(txn["payee_id"])
@@ -192,3 +195,44 @@ def build_feature_matrix(df: pd.DataFrame, store: FeatureStore | None = None) ->
     store = store or FeatureStore()
     rows = [store.process(t) for t in df.to_dict("records")]
     return pd.DataFrame(rows, columns=FEATURE_NAMES, index=df.index), store
+
+
+def _money(v: float) -> str:
+    return f"Rs {math.expm1(v):,.0f}"
+
+
+def _age(v: float) -> str:
+    hours = math.expm1(v)
+    return f"{hours:.0f} hours old" if hours < 48 else f"{hours / 24:.0f} days old"
+
+
+def describe(name: str, v: float) -> str:
+    """Human-readable value of a feature, shown next to the reason in explanations."""
+    yes_no = "yes" if v >= 0.5 else "no"
+    if name in ("log_amount", "out_log_amt_1h", "payee_in_log_amt_24h", "payer_in_log_amt_6h"):
+        return _money(v)
+    if name in ("payer_log_age_h", "payee_log_age_h"):
+        return _age(v)
+    if name == "amount_z":
+        return f"{v:+.1f} std. dev. from this payer's usual amount"
+    if name == "payer_log_txn_count":
+        return f"{math.expm1(v):.0f} earlier payments"
+    if name in ("hour_sin", "hour_cos"):
+        return "unusual hour"
+    if name == "is_night":
+        return "between midnight and 5 am" if v >= 0.5 else "daytime"
+    if name == "log_secs_since_last":
+        return "first payment seen" if v < 0 else f"{math.expm1(v) / 60:,.0f} min since last payment"
+    if name.startswith("out_cnt") or name == "payee_in_cnt_1h":
+        return f"{v:.0f} payments"
+    if name == "device_n_accounts":
+        return f"{v:.0f} accounts use this phone"
+    if name == "payee_in_distinct_payers_24h":
+        return f"{v:.0f} different payers in 24 h"
+    if name == "payee_out_in_ratio_24h":
+        return f"sends on {v:.0%} of what it receives"
+    if name == "payer_passthrough_ratio":
+        return f"{v:.0%} of money received in last 6 h"
+    if name == "closest_recent_in_gap":
+        return f"within {v:.0%} of a recent incoming amount"
+    return yes_no

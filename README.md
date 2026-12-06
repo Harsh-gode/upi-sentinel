@@ -1,6 +1,8 @@
 # UPI Sentinel: Real-Time UPI Fraud Detection with Graph Intelligence
 
-UPI Sentinel scores every UPI payment in about a millisecond, decides whether to **ALLOW**, **REVIEW** or **BLOCK** it, explains *why*, and finds the **fraud rings** behind the individual payments: the mule accounts, cash-out points and money loops used by organised fraud.
+UPI Sentinel scores every UPI payment in about a millisecond, decides whether to **ALLOW**, **REVIEW** or **BLOCK** it, explains *why*, and finds the **fraud rings** behind the individual payments: the mule accounts, cash-out points and money loops used by organised fraud. A Next.js investigator dashboard shows it all live.
+
+![Overview dashboard](docs/screenshots/overview.png)
 
 Most fraud projects train a classifier on a static CSV. This one is built the way a production system works:
 
@@ -9,6 +11,7 @@ Most fraud projects train a classifier on a static CSV. This one is built the wa
 - **Two-tier decisions.** Separate thresholds for analyst review and automatic blocking, each tuned on a validation window.
 - **Explainable decisions.** Every flagged payment carries its top reasons, from SHAP contributions.
 - **Network view.** A transaction graph exposes mule networks and money-cycling loops that a per-transaction model cannot see.
+- **Investigator dashboard.** Live alerts with reasons, an interactive fraud-ring graph, account profiles, and a page for testing attack scenarios.
 
 ## Architecture
 
@@ -26,7 +29,25 @@ flowchart LR
     end
     GRAPH --> RINGS["GET /rings"]
     DEC --> ALERTS["GET /alerts"]
+    RINGS --> UI["Next.js dashboard<br/>alerts · ring graph · accounts"]
+    ALERTS --> UI
 ```
+
+## Dashboard
+
+| Fraud-ring graph | Why a payment was flagged |
+|---|---|
+| ![Fraud ring graph](docs/screenshots/rings.png) | ![Alert explanation](docs/screenshots/alert.png) |
+
+| Testing an attack scenario |
+|---|
+| ![Account takeover burst blocked](docs/screenshots/test-payment.png) |
+
+- **Overview:** live KPIs (payments scored, flagged, money stopped, latency), flagged payments per hour, active rings and a live alert feed. Click any alert to see its SHAP reasons with real values.
+- **Fraud rings:** every detected ring with an interactive force-directed graph. Victims are blue, mules red, cash-outs purple, arrows show money flow and dashed lines show shared phones.
+- **Test a payment:** one-click scenarios (normal payment, account-takeover burst, collect-request scam) or any custom payment, scored by the live model.
+- **Account lookup:** an account's behaviour, suspected role, ring membership and recent payments.
+- **Start live stream:** one button replays the 9 held-out days through the API as live traffic.
 
 ## Fraud patterns simulated
 
@@ -76,19 +97,28 @@ PR-AUC is the headline metric rather than accuracy: with 1.4% fraud, a model tha
 
 ## Quick start
 
+Needs Python 3.11+ and Node.js 20+.
+
 ```bash
-pip install -r requirements.txt
+make install           # Python packages + dashboard packages
 make pipeline          # generate data -> train + evaluate -> detect rings (~1 min)
-make serve             # start the API on http://localhost:8000  (docs at /docs)
-make replay            # in a second terminal: stream the test days as live traffic
-make test              # 16 unit + API tests
+make serve             # terminal 1: API on http://localhost:8000  (API docs at /docs)
+make dashboard         # terminal 2: dashboard on http://localhost:3000
+```
+
+Open http://localhost:3000 and press **Start live stream**.
+
+Other commands:
+
+```bash
+make replay            # stream test days from the command line and print detection stats
+make test              # 21 Python tests + dashboard lint
 ```
 
 Or with Docker:
 
 ```bash
-docker compose up --build                  # API only
-docker compose --profile demo up --build   # API + live traffic replayer
+docker compose up --build     # API on :8000 and dashboard on :3000
 ```
 
 ### Score a payment
@@ -106,9 +136,9 @@ curl -X POST localhost:8000/transactions/score -H 'content-type: application/jso
   "decision": "BLOCK",
   "fraud_probability": 0.54624,
   "reasons": [
-    {"reason": "new device for this payer", "value": 1.0, "impact": 3.297},
-    {"reason": "transaction amount", "value": 10.086, "impact": 2.155},
-    {"reason": "payer account age", "value": 6.567, "impact": 1.923}
+    {"reason": "new device for this payer", "detail": "yes", "impact": 3.297},
+    {"reason": "transaction amount", "detail": "Rs 24,000", "impact": 2.155},
+    {"reason": "payer account age", "detail": "30 days old", "impact": 1.923}
   ],
   "latency_ms": 2.91
 }
@@ -123,6 +153,9 @@ The thresholds are tuned on validation data rather than fixed at 0.5. Training u
 | `POST /transactions/score` | Score a payment: decision, probability, top reasons |
 | `GET /alerts` | Recent REVIEW / BLOCK payments |
 | `GET /rings` | Fraud rings found in recent traffic: members, roles, victims, amount, cycles |
+| `GET /rings/{id}` | One ring with its graph (nodes and money / shared-phone links) |
+| `GET /timeline` | Decision counts per time bucket |
+| `POST /demo/start`, `/demo/stop`, `GET /demo/status` | Built-in live stream of the held-out test days |
 | `GET /accounts/{id}` | Account profile, suspected role and ring membership |
 | `GET /stats` | Decision counts and latency percentiles |
 | `GET /health` | Liveness and warm-up status |
@@ -153,6 +186,9 @@ sentinel/
   model.py       training, evaluation, thresholds, SHAP explanations
   graph.py       fraud-ring detection and evaluation
   api.py         FastAPI service
+dashboard/         Next.js + TypeScript investigator dashboard (Recharts, d3-force)
+  app/             pages: overview, rings, score, accounts
+  components/      ring graph, alert drawer, live-stream control, charts
 scripts/replay.py  streams test days into the API as live traffic
 tests/             unit tests (features, graph, simulator) and API tests
 artifacts/         trained model, thresholds, metrics, detected rings
@@ -161,7 +197,7 @@ artifacts/         trained model, thresholds, metrics, detected rings
 ## Roadmap
 
 - [ ] Kafka (Redpanda) event stream between producer and scorer
-- [ ] Next.js investigator dashboard with an interactive ring graph
+- [x] Next.js investigator dashboard with an interactive ring graph
 - [ ] MLflow experiment tracking, drift detection and automatic retraining
 - [ ] LLM-written case summaries for analysts, grounded in the SHAP reasons
 - [ ] Deploy to Azure Container Apps / AWS ECS with a Postgres-backed feature store

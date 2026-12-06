@@ -30,7 +30,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from .config import ARTIFACT_DIR, METRICS_PATH, MODEL_META_PATH, MODEL_PATH, TRAIN_DAYS, TRANSACTIONS_CSV
-from .features import FEATURE_LABELS, FEATURE_NAMES, build_feature_matrix
+from .features import FEATURE_LABELS, FEATURE_NAMES, build_feature_matrix, describe
 
 XGB_PARAMS = dict(
     n_estimators=400, max_depth=5, learning_rate=0.05, subsample=0.9,
@@ -165,6 +165,7 @@ class FraudModel:
         order = np.argsort(-contribs)[:top_k]
         return [
             {"feature": self.features[i], "reason": FEATURE_LABELS[self.features[i]],
+             "detail": describe(self.features[i], float(feats[self.features[i]])),
              "value": round(float(feats[self.features[i]]), 3), "impact": round(float(contribs[i]), 3)}
             for i in order if contribs[i] > 0
         ]

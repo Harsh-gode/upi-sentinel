@@ -57,3 +57,33 @@ def test_stats_alerts_rings(client):
 
 def test_unknown_account_404(client):
     assert client.get("/accounts/NOPE").status_code == 404
+
+
+def test_alerts_carry_reasons(client):
+    flagged = client.get("/alerts").json()
+    assert flagged, "earlier tests should have produced at least one alert"
+    assert flagged[0]["reasons"] and "score" in flagged[0]
+
+
+def test_demo_stream_timeline_and_rings(client):
+    import time
+
+    status = client.post("/demo/start", json={"rate": 2000, "limit": 1000}).json()
+    assert status["total"] > 0
+    for _ in range(300):
+        if not client.get("/demo/status").json()["running"]:
+            break
+        time.sleep(0.1)
+    status = client.get("/demo/status").json()
+    assert status["sent"] >= 1000 and status["errors"] == 0, status
+    timeline = client.get("/timeline", params={"bucket_minutes": 60}).json()
+    assert timeline and {"time", "ALLOW", "REVIEW", "BLOCK"} <= set(timeline[0])
+    rings = client.get("/rings").json()
+    if rings["count"]:
+        ring = client.get(f"/rings/{rings['rings'][0]['ring_id']}").json()
+        assert ring["graph"]["nodes"] and ring["graph"]["links"]
+    assert client.post("/demo/stop").json()["running"] is False
+
+
+def test_unknown_ring_404(client):
+    assert client.get("/rings/R999").status_code == 404

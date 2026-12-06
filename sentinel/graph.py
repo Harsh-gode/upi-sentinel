@@ -44,7 +44,7 @@ def assign_roles(sus: pd.DataFrame) -> dict[str, str]:
 
 
 def detect_rings(txns: pd.DataFrame, scores, threshold: float, min_size: int = 3,
-                 min_evidence: int = 2) -> dict:
+                 min_evidence: int = 2, max_victims_drawn: int = 25) -> dict:
     """Return detected rings plus per-account roles.
 
     txns    - transactions with payer_id, payee_id, payee_type, amount, device_id, timestamp
@@ -105,6 +105,18 @@ def detect_rings(txns: pd.DataFrame, scores, threshold: float, min_size: int = 3
         sub = directed.subgraph(members)
         cycles = [c for c in nx.simple_cycles(sub, length_bound=5) if len(c) >= 3]
         recv = inner.groupby("payee_id")["amount"].sum()
+
+        # nodes + links for drawing the ring (victims capped to keep it readable)
+        shown_victims = set(sorted(victims)[:max_victims_drawn])
+        flows = inner[inner["payer_id"].isin(comp | shown_victims)]
+        money = flows.groupby(["payer_id", "payee_id"])["amount"].agg(total="sum", n="count").reset_index()
+        links = [{"source": r.payer_id, "target": r.payee_id, "kind": "money",
+                  "amount": round(float(r.total), 2), "count": int(r.n)} for r in money.itertuples()]
+        links += [{"source": a, "target": b, "kind": "device", "amount": 0.0, "count": 0}
+                  for a, b, d in g.subgraph(members).edges(data=True) if d["kind"] == "device"]
+        nodes = [{"id": m, "role": roles[m], "received": round(float(recv.get(m, 0.0)), 2)} for m in members]
+        nodes += [{"id": v, "role": "victim", "received": 0.0} for v in sorted(shown_victims)]
+
         rings.append({
             "members": members,
             "size": len(members),
@@ -118,6 +130,7 @@ def detect_rings(txns: pd.DataFrame, scores, threshold: float, min_size: int = 3
             "device_links": sum(1 for _, _, d in g.subgraph(members).edges(data=True) if d["kind"] == "device"),
             "first_seen": str(inner["timestamp"].min()),
             "last_seen": str(inner["timestamp"].max()),
+            "graph": {"nodes": nodes, "links": links},
         })
     rings.sort(key=lambda r: -r["suspicious_amount"])
     for i, r in enumerate(rings):
@@ -174,7 +187,8 @@ def main():
         print(r["ring_id"], r["pattern"], "size", r["size"], "victims", r["victims"],
               "amount", r["suspicious_amount"], "cycles", len(r["cycles"]))
 
-    RINGS_PATH.write_text(json.dumps(result["rings"], indent=2, default=str))
+    RINGS_PATH.write_text(json.dumps([{k: v for k, v in r.items() if k != "graph"} for r in result["rings"]],
+                                     indent=2, default=str))
     all_metrics = json.loads(METRICS_PATH.read_text())
     all_metrics["ring_detection"] = metrics
     METRICS_PATH.write_text(json.dumps(all_metrics, indent=2))

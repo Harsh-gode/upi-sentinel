@@ -7,3 +7,6 @@ venv/
 .DS_Store
 # generated data is large - recreate with `make data`
 data/*.csv
+.ruff_cache/
+dashboard/node_modules/
+dashboard/.next/
