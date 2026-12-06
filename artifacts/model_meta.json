@@ -1,0 +1,33 @@
+{
+  "features": [
+    "log_amount",
+    "amount_z",
+    "payer_log_txn_count",
+    "payer_log_age_h",
+    "hour_sin",
+    "hour_cos",
+    "is_night",
+    "log_secs_since_last",
+    "out_cnt_10m",
+    "out_cnt_1h",
+    "out_log_amt_1h",
+    "out_cnt_24h",
+    "new_device",
+    "device_n_accounts",
+    "new_city",
+    "new_payee",
+    "payee_is_merchant",
+    "channel_collect",
+    "channel_qr",
+    "payee_log_age_h",
+    "payee_in_distinct_payers_24h",
+    "payee_in_cnt_1h",
+    "payee_in_log_amt_24h",
+    "payee_out_in_ratio_24h",
+    "payer_in_log_amt_6h",
+    "payer_passthrough_ratio",
+    "closest_recent_in_gap"
+  ],
+  "review_threshold": 0.000800253648776561,
+  "block_threshold": 0.10554306954145432
+}

@@ -1,0 +1,16 @@
+services:
+  api:
+    build: .
+    image: upi-sentinel:latest
+    ports:
+      - "8000:8000"
+
+  # Streams the held-out test days into the API as live traffic:
+  #   docker compose --profile demo up
+  replayer:
+    image: upi-sentinel:latest
+    profiles: ["demo"]
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["python", "scripts/replay.py", "--url", "http://api:8000", "--limit", "20000"]

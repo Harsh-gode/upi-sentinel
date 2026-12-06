@@ -1,0 +1,69 @@
+{
+  "data": {
+    "transactions": 357570,
+    "fraud_rate": 0.0136,
+    "train_txns": 189988,
+    "val_txns": 49893,
+    "test_txns": 117689,
+    "test_period": "2026-11-22 to 2026-11-30"
+  },
+  "baseline_logreg": {
+    "pr_auc": 0.8959,
+    "roc_auc": 0.9959,
+    "review_threshold": 0.8762,
+    "review_precision": 0.6973,
+    "review_recall": 0.8904,
+    "review_alerts_per_1k_txns": 28.72,
+    "block_threshold": 0.9996,
+    "block_precision": 0.9773,
+    "block_recall": 0.3574,
+    "block_alerts_per_1k_txns": 8.23,
+    "recall_by_fraud_type": {
+      "account_takeover": 0.8232,
+      "collect_scam": 0.4612,
+      "money_cycling": 0.7738,
+      "mule_layering": 0.9644
+    },
+    "fraud_value_caught_pct": 0.8609
+  },
+  "xgboost": {
+    "pr_auc": 0.9707,
+    "roc_auc": 0.999,
+    "review_threshold": 0.0008,
+    "review_precision": 0.7256,
+    "review_recall": 0.9819,
+    "review_alerts_per_1k_txns": 30.44,
+    "block_threshold": 0.1055,
+    "block_precision": 0.9823,
+    "block_recall": 0.6063,
+    "block_alerts_per_1k_txns": 13.88,
+    "recall_by_fraud_type": {
+      "account_takeover": 0.9654,
+      "collect_scam": 0.9087,
+      "money_cycling": 0.9881,
+      "mule_layering": 0.9946
+    },
+    "fraud_value_caught_pct": 0.9853
+  },
+  "train_seconds": 4.36,
+  "top_features": {
+    "device_n_accounts": 0.24650000035762787,
+    "payer_in_log_amt_6h": 0.12950000166893005,
+    "closest_recent_in_gap": 0.10639999806880951,
+    "payee_in_distinct_payers_24h": 0.10029999911785126,
+    "out_log_amt_1h": 0.0925000011920929,
+    "payee_out_in_ratio_24h": 0.03920000046491623,
+    "log_amount": 0.03189999982714653,
+    "new_device": 0.029200000688433647,
+    "payer_passthrough_ratio": 0.028999999165534973,
+    "out_cnt_1h": 0.025599999353289604
+  },
+  "ring_detection": {
+    "rings_detected": 24,
+    "true_rings": 23,
+    "true_rings_found": 22,
+    "fraud_account_precision": 0.8227,
+    "fraud_account_recall": 1.0,
+    "mean_ring_purity": 0.91
+  }
+}
